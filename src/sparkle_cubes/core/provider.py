@@ -21,6 +21,14 @@ class PackageProvider(ABC):
     def apply_updates(self, items: list[UpdateItem]) -> AsyncIterator[str]:
         """Apply updates and stream progress messages."""
 
+    async def search(self, query: str) -> list[Package]:
+        """Return packages matching an application name or package id.
+
+        Providers should populate available Package metadata such as install and
+        download sizes, author, and last update date.
+        """
+        return []
+
     async def install(self, package_id: str) -> AsyncIterator[str] | str | None:
         """Install a package. Providers may override this or apply_updates."""
         return None

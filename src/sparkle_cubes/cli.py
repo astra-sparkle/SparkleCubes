@@ -5,6 +5,7 @@ from dataclasses import asdict
 import json
 
 from sparkle_cubes.core.backend import CoreBackend
+from sparkle_cubes.core.config import BackendConfig, ConfigError, default_config_path
 from sparkle_cubes.core.registry import ProviderRegistry
 
 
@@ -12,6 +13,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sparkle-cubes-cli",
         description="Inspect package providers and package state.",
+    )
+    parser.add_argument(
+        "--config",
+        metavar="PATH",
+        help=f"Provider config file (default: {default_config_path()})",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("providers", help="List providers available on this system")
@@ -26,35 +32,51 @@ def _parser() -> argparse.ArgumentParser:
     remove = commands.add_parser("remove", help="Alias for uninstall")
     remove.add_argument("package_id")
     remove.add_argument("--source")
+    resolve = commands.add_parser(
+        "resolve", help="Resolve a package to an install source"
+    )
+    resolve.add_argument("package_id")
+    resolve.add_argument("--source")
     commands.add_parser("reload", help="Reload and detect package providers")
     return parser
 
 
-async def _execute(command: str, registry: ProviderRegistry) -> dict[str, object]:
-    backend = CoreBackend(registry)
+async def _execute(
+    args: argparse.Namespace,
+    registry: ProviderRegistry,
+    config: BackendConfig,
+) -> dict[str, object]:
+    backend = CoreBackend(registry, config=config)
 
-    if command == "providers":
+    if args.command == "resolve":
+        result = await backend.resolve_package(args.package_id, args.source)
+        return {
+            "package": asdict(result.data) if result.data is not None else None,
+            "error": result.error,
+        }
+
+    if args.command == "providers":
         result = await backend.providers()
         return {
             "providers": list(result.data),
             "error": result.error,
         }
 
-    if command == "list":
+    if args.command == "list":
         result = await backend.list_installed()
         return {
             "packages": [asdict(package) for package in result.data],
             "error": result.error,
         }
 
-    if command == "updates":
+    if args.command == "updates":
         result = await backend.check_updates()
         return {
             "updates": [asdict(update) for update in result.data],
             "error": result.error,
         }
 
-    if command == "reload":
+    if args.command == "reload":
         result = await backend.reload()
         return {"providers": list(result.data), "error": result.error}
 
@@ -68,8 +90,13 @@ def main(
 ) -> int:
     args = _parser().parse_args(argv)
     active_registry = registry or ProviderRegistry()
+    try:
+        config = BackendConfig.load(args.config)
+    except ConfigError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        return 1
     if args.command in ("install", "uninstall", "remove"):
-        backend = CoreBackend(active_registry)
+        backend = CoreBackend(active_registry, config=config)
 
         async def execute_action() -> dict[str, object]:
             try:
@@ -96,7 +123,7 @@ def main(
 
         result = asyncio.run(execute_action())
     else:
-        result = asyncio.run(_execute(args.command, active_registry))
+        result = asyncio.run(_execute(args, active_registry, config))
     print(json.dumps(result, ensure_ascii=False))
     return 1 if isinstance(result, dict) and result.get("error") is not None else 0
 

@@ -21,6 +21,16 @@ class PackageService:
     async def refresh_updates(self) -> BackendResult[list[UpdateItem]]:
         return await self.backend.check_updates()
 
+    async def search_packages(
+        self, query: str, source: str | None = None
+    ) -> BackendResult[list[Package]]:
+        return await self.backend.search_packages(query, source)
+
+    async def resolve_package(
+        self, package_id: str, source: str | None = None
+    ) -> BackendResult[Package | None]:
+        return await self.backend.resolve_package(package_id, source)
+
     async def install(
         self, package_id: str, source: str | None = None
     ) -> BackendResult[list[str]]:

@@ -1,8 +1,58 @@
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import AsyncIterable, Iterable, Sequence
 import inspect
+import re
+
+from sparkle_cubes.core.config import BackendConfig
 from sparkle_cubes.core.models import BackendResult, CoreWarning, Package, UpdateItem
+from sparkle_cubes.core.provider import PackageProvider
 from sparkle_cubes.core.registry import ProviderRegistry
+
+_NON_ALPHANUMERIC = re.compile(r"[^a-z0-9]+")
+
+
+def _normalize(value: str) -> str:
+    return _NON_ALPHANUMERIC.sub("", value.casefold())
+
+
+def _provider_keys(provider: object) -> set[str]:
+    keys: set[str] = set()
+    source = getattr(provider, "source", None)
+    if isinstance(source, str) and source:
+        keys.add(source.casefold())
+    class_name = type(provider).__name__.casefold()
+    if class_name.endswith("provider"):
+        class_name = class_name[: -len("provider")]
+    if class_name:
+        keys.add(class_name)
+    return keys
+
+
+def _provider_matches(provider: object, name: str) -> bool:
+    return name.casefold() in _provider_keys(provider)
+
+
+def _package_matches(package: Package, query: str) -> bool:
+    target = _normalize(query)
+    return bool(target) and (
+        _normalize(package.id) == target or _normalize(package.name) == target
+    )
+
+
+def _select_candidate(candidates: Sequence[Package], query: str) -> Package | None:
+    for package in candidates:
+        if _package_matches(package, query):
+            return package
+    target = _normalize(query)
+    if not target:
+        return None
+    for package in candidates:
+        if any(
+            normalized.startswith(target) or target in normalized
+            for normalized in (_normalize(package.id), _normalize(package.name))
+        ):
+            return package
+    return None
 
 
 class CoreBackend:
@@ -13,13 +63,44 @@ class CoreBackend:
         registry: ProviderRegistry,
         *,
         operation_timeout: float = 30.0,
+        config: BackendConfig | None = None,
     ) -> None:
         self.registry = registry
         self.operation_timeout = operation_timeout
+        self.config = config if config is not None else BackendConfig()
+
+    @classmethod
+    def from_config(
+        cls,
+        registry: ProviderRegistry,
+        *,
+        path: str | None = None,
+        operation_timeout: float = 30.0,
+    ) -> "CoreBackend":
+        return cls(
+            registry,
+            operation_timeout=operation_timeout,
+            config=BackendConfig.load(path),
+        )
+
+    def _ordered_providers(
+        self, providers: Iterable[PackageProvider]
+    ) -> list[PackageProvider]:
+        order = self.config.providers
+        if not order:
+            return list(providers)
+        remaining = list(providers)
+        ordered: list[PackageProvider] = []
+        for name in order:
+            for provider in tuple(remaining):
+                if _provider_matches(provider, name):
+                    ordered.append(provider)
+                    remaining.remove(provider)
+        return ordered
 
     async def providers(self) -> BackendResult[tuple[str, ...]]:
         errors: list[CoreWarning] = []
-        available = await self.registry.available(_error_sink=errors)
+        available = await self.registry.available()
         return BackendResult(
             data=tuple(type(provider).__name__ for provider in available),
             error=errors[0].message if errors else None,
@@ -65,6 +146,132 @@ class CoreBackend:
             error=errors[0].message if errors else None,
         )
 
+    async def search_packages(
+        self, query: str, source: str | None = None
+    ) -> BackendResult[list[Package]]:
+        """Search providers in configured order.
+
+        With a source, return that provider's search results. Without one,
+        return the first result from each provider that has a match.
+        """
+
+        errors: list[CoreWarning] = []
+        providers = self._ordered_providers(
+            await self.registry.available(_error_sink=errors)
+        )
+        if source is not None:
+            providers = [
+                provider for provider in providers if _provider_matches(provider, source)
+            ]
+
+        if not providers:
+            warning = self.registry.warn(
+                "core",
+                "search",
+                f"No available provider for query {query}"
+                + (f" in source {source}" if source else ""),
+            )
+            errors.append(warning)
+            return BackendResult(data=[], error=errors[0].message)
+
+        results: list[Package] = []
+        for provider in providers:
+            try:
+                matches = await self.registry.call(
+                    provider,
+                    "search",
+                    "search",
+                    query,
+                    _error_sink=errors,
+                )
+            except Exception:
+                continue
+            if isinstance(matches, str) or not isinstance(matches, Iterable):
+                continue
+            packages = [item for item in matches if isinstance(item, Package)]
+            if source is not None:
+                results.extend(packages)
+            elif packages:
+                results.append(packages[0])
+
+        return BackendResult(
+            data=results,
+            error=errors[0].message if errors else None,
+        )
+
+    async def resolve_package(
+        self, package_id: str, source: str | None = None
+    ) -> BackendResult[Package | None]:
+        """Find the install target for a package using the configured order.
+
+        Providers are searched in the configured order until one returns an
+        exact id/name match. When no exact match exists, the first result of
+        each provider is compared again to pick a deterministic candidate.
+        """
+
+        errors: list[CoreWarning] = []
+        providers = await self.registry.available(_error_sink=errors)
+        ordered = self._ordered_providers(providers)
+        if source is not None:
+            ordered = [
+                provider for provider in ordered if _provider_matches(provider, source)
+            ]
+
+        if not ordered:
+            warning = self.registry.warn(
+                "core",
+                "resolve",
+                f"No available provider for package {package_id}"
+                + (f" in source {source}" if source else ""),
+            )
+            errors.append(warning)
+            return BackendResult(data=None, error=errors[0].message)
+
+        first_candidates: list[Package] = []
+        for provider in ordered:
+            if not callable(getattr(provider, "search", None)):
+                continue
+            try:
+                results = await self.registry.call(
+                    provider,
+                    "resolve",
+                    "search",
+                    package_id,
+                    _error_sink=errors,
+                )
+            except Exception:
+                continue
+            if isinstance(results, str) or not isinstance(results, Iterable):
+                continue
+            packages = [item for item in results if isinstance(item, Package)]
+            match = next(
+                (item for item in packages if _package_matches(item, package_id)),
+                None,
+            )
+            if match is not None:
+                return BackendResult(
+                    data=match,
+                    error=errors[0].message if errors else None,
+                )
+            if packages:
+                first_candidates.append(packages[0])
+
+        match = _select_candidate(first_candidates, package_id)
+        if match is not None:
+            return BackendResult(
+                data=match,
+                error=errors[0].message if errors else None,
+            )
+
+        warning = self.registry.warn(
+            "core",
+            "resolve",
+            f"No provider found package {package_id}"
+            + (f" in source {source}" if source else ""),
+        )
+        errors.append(warning)
+        return BackendResult(data=None, error=errors[0].message)
+
     async def _action(
         self,
         action: str,
@@ -100,7 +307,7 @@ class CoreBackend:
                     result = await asyncio.wait_for(
                         result, timeout=self.operation_timeout
                     )
-                if hasattr(result, "__aiter__"):
+                if isinstance(result, AsyncIterable):
                     iterator = result.__aiter__()
                     while True:
                         try:

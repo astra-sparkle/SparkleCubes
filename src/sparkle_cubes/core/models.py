@@ -19,6 +19,10 @@ class Package:
     version: str
     source: PackageSource
     description: str = ""
+    install_size: int | None = None
+    download_size: int | None = None
+    author: str | None = None
+    last_update: str | None = None
 
 
 @dataclass(frozen=True)

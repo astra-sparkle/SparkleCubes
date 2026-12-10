@@ -7,6 +7,9 @@ name = "sparkle-cubes"
 version = "0.1.0"
 description = "Cross-distribution package and desktop component manager"
 requires-python = ">=3.10"
+dependencies = [
+    "tomli>=2; python_version < '3.11'",
+]
 [project.scripts]
 sparkle-cubes = "sparkle_cubes.main:main"
 sparkle-cubes-cli = "sparkle_cubes.cli:main"

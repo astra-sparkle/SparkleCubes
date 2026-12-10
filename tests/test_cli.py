@@ -2,6 +2,8 @@ from collections.abc import AsyncIterator
 import contextlib
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
 from sparkle_cubes.cli import main
@@ -97,6 +99,47 @@ class CliTests(unittest.TestCase):
             payload = json.loads(output.getvalue())
             self.assertEqual(payload["output"], [expected])
             self.assertIsNone(payload["error"])
+
+    def test_resolve_uses_configured_provider_order(self) -> None:
+        class SearchProvider(FakeProvider):
+            def __init__(self, source: str, package: Package) -> None:
+                self.source = source
+                self.package = package
+                self.search_calls = 0
+
+            async def search(self, query: str) -> list[Package]:
+                self.search_calls += 1
+                return [self.package]
+
+        aur = SearchProvider("aur", Package("foo-bin", "Foo Bin", "1.0", "aur"))
+        arch = SearchProvider("arch", Package("foo", "Foo", "2.0", "arch"))
+        registry = ProviderRegistry([aur, arch])
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            config.write_text('providers = ["arch", "aur"]\n', encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = main(
+                    ["--config", str(config), "resolve", "foo"], registry=registry
+                )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            json.loads(output.getvalue()),
+            {
+                "package": {
+                    "id": "foo",
+                    "name": "Foo",
+                    "version": "2.0",
+                    "source": "arch",
+                    "description": "",
+                },
+                "error": None,
+            },
+        )
+        self.assertEqual(arch.search_calls, 1)
+        self.assertEqual(aur.search_calls, 0)
 
     def test_list_returns_partial_data_and_detection_error(self) -> None:
         class OfflineProvider(FakeProvider):
