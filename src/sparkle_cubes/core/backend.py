@@ -1,18 +1,16 @@
 import asyncio
 from collections.abc import AsyncIterable, Iterable, Sequence
+from difflib import SequenceMatcher
 import inspect
-import re
 
 from sparkle_cubes.core.config import BackendConfig
 from sparkle_cubes.core.models import BackendResult, CoreWarning, Package, UpdateItem
 from sparkle_cubes.core.provider import PackageProvider
 from sparkle_cubes.core.registry import ProviderRegistry
 
-_NON_ALPHANUMERIC = re.compile(r"[^a-z0-9]+")
-
 
 def _normalize(value: str) -> str:
-    return _NON_ALPHANUMERIC.sub("", value.casefold())
+    return "".join(character for character in value.casefold() if character.isalnum())
 
 
 def _provider_keys(provider: object) -> set[str]:
@@ -46,13 +44,25 @@ def _select_candidate(candidates: Sequence[Package], query: str) -> Package | No
     target = _normalize(query)
     if not target:
         return None
-    for package in candidates:
+    partial_matches = [
+        package
+        for package in candidates
         if any(
-            normalized.startswith(target) or target in normalized
+            target in normalized
             for normalized in (_normalize(package.id), _normalize(package.name))
-        ):
-            return package
-    return None
+        )
+    ]
+    if not partial_matches:
+        return None
+
+    def score(package: Package) -> float:
+        return max(
+            SequenceMatcher(None, target, normalized).ratio()
+            for normalized in (_normalize(package.id), _normalize(package.name))
+            if normalized
+        )
+
+    return max(partial_matches, key=score)
 
 
 class CoreBackend:

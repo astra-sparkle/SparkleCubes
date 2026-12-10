@@ -202,6 +202,23 @@ class ResolvePackageTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.data, Package("foo-suite", "Foo Suite", "1.0", "aur"))
 
+    async def test_resolve_chooses_closest_partial_match_across_providers(self) -> None:
+        aur = SearchProvider(
+            "aur",
+            [Package("firefox-browser-suite", "Firefox Browser Suite", "1.0", "aur")],
+        )
+        flatpak = SearchProvider(
+            "flatpak", [Package("firefoxes", "Firefoxes", "1.0", "flatpak")]
+        )
+        backend = CoreBackend(
+            ProviderRegistry([aur, flatpak]),
+            config=BackendConfig(("aur", "flatpak")),
+        )
+
+        result = await backend.resolve_package("firefox")
+
+        self.assertEqual(result.data, flatpak.results[0])
+
     async def test_source_limits_search_to_that_provider(self) -> None:
         aur = SearchProvider("aur", [Package("foo", "Foo", "1.0", "aur")])
         arch = SearchProvider("arch", [Package("foo", "Foo", "2.0", "arch")])
