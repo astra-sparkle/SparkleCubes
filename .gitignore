@@ -1,3 +1,9 @@
 .stfolder/
 .sparkleworks/
 .stignore
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+target/
+dist/
