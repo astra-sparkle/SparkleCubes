@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 
-from pkg_hub.core.models import Package, UpdateItem
+from sparkle_cubes.core.models import Package, UpdateItem
 
 
 class PackageProvider(ABC):
@@ -20,3 +20,11 @@ class PackageProvider(ABC):
     @abstractmethod
     def apply_updates(self, items: list[UpdateItem]) -> AsyncIterator[str]:
         """Apply updates and stream progress messages."""
+
+    async def install(self, package_id: str) -> AsyncIterator[str] | str | None:
+        """Install a package. Providers may override this or apply_updates."""
+        return None
+
+    async def uninstall(self, package_id: str) -> AsyncIterator[str] | str | None:
+        """Uninstall a package. Providers may override this."""
+        return None

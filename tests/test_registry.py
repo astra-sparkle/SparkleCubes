@@ -1,9 +1,9 @@
 from collections.abc import AsyncIterator
 import unittest
 
-from pkg_hub.core.models import Package, UpdateItem
-from pkg_hub.core.provider import PackageProvider
-from pkg_hub.core.registry import ProviderRegistry
+from sparkle_cubes.core.models import Package, UpdateItem
+from sparkle_cubes.core.provider import PackageProvider
+from sparkle_cubes.core.registry import ProviderRegistry
 
 
 class FakeProvider(PackageProvider):
@@ -31,6 +31,31 @@ class ProviderRegistryTests(unittest.IsolatedAsyncioTestCase):
         registry = ProviderRegistry([available, unavailable])
 
         self.assertEqual(await registry.available(), (available,))
+
+    async def test_exception_marks_provider_unavailable_for_session(self) -> None:
+        class BrokenProvider(FakeProvider):
+            async def detect(self) -> bool:
+                raise RuntimeError("not responding")
+
+        provider = BrokenProvider(True)
+        registry = ProviderRegistry([provider])
+        warnings: list[object] = []
+        registry.subscribe_warnings(warnings.append)
+
+        self.assertEqual(await registry.available(), ())
+        self.assertFalse(registry.is_available_now(provider))
+        self.assertEqual(await registry.available(), ())
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("not responding", warnings[0].message)
+
+    async def test_reload_clears_unavailable_provider(self) -> None:
+        provider = FakeProvider(True)
+        registry = ProviderRegistry([provider], operation_timeout=0.01)
+
+        registry.mark_unavailable(provider, "test", RuntimeError("failure"))
+        reloaded = await registry.reload()
+
+        self.assertEqual(reloaded, (provider,))
 
 
 if __name__ == "__main__":

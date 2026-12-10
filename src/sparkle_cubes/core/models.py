@@ -1,8 +1,15 @@
 from dataclasses import dataclass
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 
 
 PackageSource = Literal["arch", "aur", "flatpak", "plasmoid"]
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class BackendResult(Generic[T]):
+    data: T
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -22,3 +29,10 @@ class UpdateItem:
     new_version: str
     source: PackageSource
     download_size: int | None = None
+
+
+@dataclass(frozen=True)
+class CoreWarning:
+    source: str
+    message: str
+    operation: str

@@ -5,7 +5,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ApplicationWindow {
     id: root
 
-    title: "pkg-hub"
+    title: "SparkleCubes"
     width: 900
     height: 600
 
