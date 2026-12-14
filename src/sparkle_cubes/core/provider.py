@@ -5,6 +5,14 @@ from sparkle_cubes.core.models import Package, UpdateItem
 
 
 class PackageProvider(ABC):
+    # Third-party plugins declare their role (e.g. "backend" or "feature") and
+    # a display name. Official backends do not need to declare a role: Core
+    # derives official status from the system install location. Plugins must
+    # never declare themselves official.
+    plugin_role: str = ""
+    plugin_features: tuple[str, ...] = ()
+    plugin_name: str = ""
+
     @abstractmethod
     async def detect(self) -> bool:
         """Return whether this provider is available in the current environment."""

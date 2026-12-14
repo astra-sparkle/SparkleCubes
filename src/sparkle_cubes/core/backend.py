@@ -1,12 +1,17 @@
 import asyncio
 from collections.abc import AsyncIterable, Iterable, Sequence
+from dataclasses import replace
 from difflib import SequenceMatcher
 import inspect
 
 from sparkle_cubes.core.config import BackendConfig
 from sparkle_cubes.core.models import BackendResult, CoreWarning, Package, UpdateItem
+from sparkle_cubes.core.plugins.manager import PluginController
+from sparkle_cubes.core.plugins.models import BackendRecord, BackendStatus
 from sparkle_cubes.core.provider import PackageProvider
 from sparkle_cubes.core.registry import ProviderRegistry
+
+SOURCE_WARNING_TEMPLATE = "该软件包来自{backend}，请注意风险。"
 
 
 def _normalize(value: str) -> str:
@@ -74,10 +79,18 @@ class CoreBackend:
         *,
         operation_timeout: float = 30.0,
         config: BackendConfig | None = None,
+        plugin_controller: PluginController | None = None,
+        backend_manager: PluginController | None = None,
     ) -> None:
         self.registry = registry
         self.operation_timeout = operation_timeout
         self.config = config if config is not None else BackendConfig()
+        # ``backend_manager`` is accepted as a backwards-compatible alias.
+        self.plugin_controller = plugin_controller or backend_manager
+
+    @property
+    def backend_manager(self) -> PluginController | None:
+        return self.plugin_controller
 
     @classmethod
     def from_config(
@@ -86,11 +99,13 @@ class CoreBackend:
         *,
         path: str | None = None,
         operation_timeout: float = 30.0,
+        plugin_controller: PluginController | None = None,
     ) -> "CoreBackend":
         return cls(
             registry,
             operation_timeout=operation_timeout,
             config=BackendConfig.load(path),
+            plugin_controller=plugin_controller,
         )
 
     def _ordered_providers(
@@ -128,7 +143,11 @@ class CoreBackend:
                     "list_installed",
                     _error_sink=errors,
                 )
-                result.extend(packages if isinstance(packages, Iterable) else ())
+                result.extend(
+                    self._annotate(provider, packages)
+                    if isinstance(packages, Iterable)
+                    else ()
+                )
             except Exception:
                 continue
         return BackendResult(
@@ -198,7 +217,9 @@ class CoreBackend:
                 continue
             if isinstance(matches, str) or not isinstance(matches, Iterable):
                 continue
-            packages = [item for item in matches if isinstance(item, Package)]
+            packages = self._annotate(
+                provider, [item for item in matches if isinstance(item, Package)]
+            )
             if source is not None:
                 results.extend(packages)
             elif packages:
@@ -260,11 +281,11 @@ class CoreBackend:
             )
             if match is not None:
                 return BackendResult(
-                    data=match,
+                    data=self._annotate(provider, [match])[0],
                     error=errors[0].message if errors else None,
                 )
             if packages:
-                first_candidates.append(packages[0])
+                first_candidates.append(self._annotate(provider, packages[:1])[0])
 
         match = _select_candidate(first_candidates, package_id)
         if match is not None:
@@ -359,6 +380,117 @@ class CoreBackend:
         return BackendResult(
             data=tuple(type(provider).__name__ for provider in providers),
             error=errors[0].message if errors else None,
+        )
+
+    def _plugin_controller_error(self, operation: str, data: object = None) -> BackendResult:
+        warning = self.registry.warn(
+            "core", operation, "Plugin controller is not configured"
+        )
+        return BackendResult(data=data, error=warning.message)
+
+    def _annotate(self, provider: PackageProvider, packages: Iterable[Package]) -> list[Package]:
+        """Attach a provenance warning to packages from third-party plugins."""
+
+        kind = getattr(provider, "backend_kind", None)
+        if kind != "third_party":
+            return list(packages)
+        name = (
+            getattr(provider, "backend_name", None)
+            or getattr(provider, "plugin_name", None)
+            or type(provider).__name__
+        )
+        warning = SOURCE_WARNING_TEMPLATE.format(backend=name)
+        return [replace(package, source_warning=warning) for package in packages]
+
+    async def plugins(self) -> BackendResult[list[BackendStatus]]:
+        """List official and installed plugins with install state."""
+
+        if self.plugin_controller is None:
+            return self._plugin_controller_error("plugins", [])
+        try:
+            data = await self.plugin_controller.list_plugins()
+        except Exception as exc:
+            warning = self.registry.warn(
+                "core", "plugins", f"{type(exc).__name__}: {exc}"
+            )
+            return BackendResult(data=[], error=warning.message)
+        return BackendResult(data=data)
+
+    async def install_plugin(
+        self, plugin_id: str
+    ) -> BackendResult[BackendRecord | None]:
+        """Install an official backend by its reserved id."""
+
+        if self.plugin_controller is None:
+            return self._plugin_controller_error("install_plugin")
+        try:
+            record = await self.plugin_controller.install_official(plugin_id)
+        except Exception as exc:
+            warning = self.registry.warn(
+                "core", "install_plugin", f"{type(exc).__name__}: {exc}"
+            )
+            return BackendResult(data=None, error=warning.message)
+        return BackendResult(data=record)
+
+    async def install_plugin_from_url(
+        self,
+        url: str,
+        *,
+        sha256: str | None = None,
+        confirmed: bool = False,
+        name: str | None = None,
+    ) -> BackendResult[BackendRecord | None]:
+        """Install a third-party plugin from a user-supplied URL.
+
+        ``confirmed`` records explicit user consent for unverified installs.
+        """
+
+        if self.plugin_controller is None:
+            return self._plugin_controller_error("install_plugin_from_url")
+        try:
+            record = await self.plugin_controller.install_url(
+                url, sha256=sha256, confirmed=confirmed, name=name
+            )
+        except Exception as exc:
+            warning = self.registry.warn(
+                "core", "install_plugin_from_url", f"{type(exc).__name__}: {exc}"
+            )
+            return BackendResult(data=None, error=warning.message)
+        return BackendResult(data=record)
+
+    async def uninstall_plugin(self, plugin_id: str) -> BackendResult[bool]:
+        """Uninstall a plugin and unregister its provider."""
+
+        if self.plugin_controller is None:
+            return self._plugin_controller_error("uninstall_plugin", False)
+        try:
+            removed = await self.plugin_controller.uninstall(plugin_id)
+        except Exception as exc:
+            warning = self.registry.warn(
+                "core", "uninstall_plugin", f"{type(exc).__name__}: {exc}"
+            )
+            return BackendResult(data=False, error=warning.message)
+        return BackendResult(data=removed)
+
+    async def reload_plugins(
+        self, plugin_id: str | None = None
+    ) -> BackendResult[tuple[str, ...]]:
+        """Hot-reload one plugin, or all installed plugins."""
+
+        if self.plugin_controller is None:
+            return self._plugin_controller_error("reload_plugins", ())
+        try:
+            if plugin_id is None:
+                providers = await self.plugin_controller.reload_all()
+            else:
+                providers = [await self.plugin_controller.reload(plugin_id)]
+        except Exception as exc:
+            warning = self.registry.warn(
+                "core", "reload_plugins", f"{type(exc).__name__}: {exc}"
+            )
+            return BackendResult(data=(), error=warning.message)
+        return BackendResult(
+            data=tuple(getattr(provider, "backend_id", "") for provider in providers)
         )
 
 

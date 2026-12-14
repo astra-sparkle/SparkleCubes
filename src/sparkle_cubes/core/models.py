@@ -1,8 +1,10 @@
 from dataclasses import dataclass
-from typing import Generic, Literal, TypeVar
+from typing import Generic, TypeVar
 
 
-PackageSource = Literal["arch", "aur", "flatpak", "plasmoid"]
+# Provider-defined source label, e.g. "arch", "aur", "flatpak", "plasmoid",
+# or a third-party backend such as "npm". Plugins are not limited to this list.
+PackageSource = str
 T = TypeVar("T")
 
 
@@ -23,6 +25,7 @@ class Package:
     download_size: int | None = None
     author: str | None = None
     last_update: str | None = None
+    source_warning: str | None = None
 
 
 @dataclass(frozen=True)

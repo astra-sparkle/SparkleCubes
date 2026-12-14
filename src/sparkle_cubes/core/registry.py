@@ -25,6 +25,13 @@ class ProviderRegistry:
     def register(self, provider: PackageProvider) -> None:
         self._providers.append(provider)
 
+    def unregister(self, provider: PackageProvider) -> None:
+        try:
+            self._providers.remove(provider)
+        except ValueError:
+            pass
+        self._unavailable.discard(id(provider))
+
     @property
     def providers(self) -> tuple[PackageProvider, ...]:
         return tuple(self._providers)

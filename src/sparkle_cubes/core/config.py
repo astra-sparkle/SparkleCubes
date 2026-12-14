@@ -33,12 +33,20 @@ def default_config_path() -> Path:
 
 @dataclass(frozen=True)
 class BackendConfig:
-    """Provider priority list loaded from the configuration file.
+    """Provider priority list and backend plugin locations.
 
     An empty ``providers`` tuple means "use the registry's registration order".
+    ``system_plugin_dir`` holds official backends; ``user_plugin_dir`` holds
+    third-party plugins. ``backend_store`` is a legacy alias for the user
+    directory. ``backend_catalog`` points at an extra TOML catalog merged over
+    the built-in official backend sources.
     """
 
     providers: tuple[str, ...] = ()
+    backend_store: str | None = None
+    backend_catalog: str | None = None
+    system_plugin_dir: str | None = None
+    user_plugin_dir: str | None = None
 
     @classmethod
     def load(cls, path: str | os.PathLike[str] | None = None) -> "BackendConfig":
@@ -55,19 +63,38 @@ class BackendConfig:
         except (OSError, tomllib.TOMLDecodeError) as exc:
             raise ConfigError(f"Could not read config {config_path}: {exc}") from exc
 
-        providers = data.get("providers")
-        if providers is None:
-            return cls()
-        if not isinstance(providers, list) or not all(
-            isinstance(name, str) and name.strip() for name in providers
-        ):
-            raise ConfigError(
-                f"Config {config_path} must define 'providers' as a list of "
-                "non-empty provider names"
-            )
         ordered: list[str] = []
-        for name in providers:
-            name = name.strip()
-            if name not in ordered:
-                ordered.append(name)
-        return cls(tuple(ordered))
+        providers = data.get("providers")
+        if providers is not None:
+            if not isinstance(providers, list) or not all(
+                isinstance(name, str) and name.strip() for name in providers
+            ):
+                raise ConfigError(
+                    f"Config {config_path} must define 'providers' as a list of "
+                    "non-empty provider names"
+                )
+            for name in providers:
+                name = name.strip()
+                if name not in ordered:
+                    ordered.append(name)
+
+        values: dict[str, str | None] = {}
+        for field in (
+            "backend_store",
+            "backend_catalog",
+            "system_plugin_dir",
+            "user_plugin_dir",
+        ):
+            value = data.get(field)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ConfigError(
+                    f"Config {config_path} must define '{field}' as a non-empty path"
+                )
+            values[field] = value.strip() if isinstance(value, str) else None
+        return cls(
+            tuple(ordered),
+            backend_store=values["backend_store"],
+            backend_catalog=values["backend_catalog"],
+            system_plugin_dir=values["system_plugin_dir"],
+            user_plugin_dir=values["user_plugin_dir"],
+        )
