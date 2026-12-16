@@ -53,6 +53,23 @@ class BackendConfigTests(unittest.TestCase):
 
         self.assertEqual(config.providers, ("flatpak", "aur"))
 
+    def test_load_reads_positive_search_result_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.toml"
+            path.write_text("search_result_limit = 7\n", encoding="utf-8")
+
+            config = BackendConfig.load(path)
+
+        self.assertEqual(config.search_result_limit, 7)
+
+    def test_load_rejects_non_positive_search_result_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.toml"
+            path.write_text("search_result_limit = 0\n", encoding="utf-8")
+
+            with self.assertRaises(ConfigError):
+                BackendConfig.load(path)
+
     def test_load_uses_environment_override(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "custom.toml"
@@ -90,7 +107,7 @@ class BackendConfigTests(unittest.TestCase):
 
 
 class ResolvePackageTests(unittest.IsolatedAsyncioTestCase):
-    async def test_search_returns_first_result_from_each_provider_in_order(self) -> None:
+    async def test_search_returns_all_results_from_each_provider_in_order(self) -> None:
         aur = SearchProvider(
             "aur",
             [
@@ -120,11 +137,45 @@ class ResolvePackageTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             result.data,
-            [arch.results[0], aur.results[0]],
+            [*arch.results, *aur.results],
         )
-        self.assertEqual(result.data[1].author, "Example Author")
+        self.assertEqual(result.data[2].author, "Example Author")
         self.assertEqual(arch.search_calls, ["foo"])
         self.assertEqual(aur.search_calls, ["foo"])
+
+    async def test_search_uses_smaller_configured_result_limit(self) -> None:
+        aur = SearchProvider(
+            "aur",
+            [Package(f"foo-{index}", f"Foo {index}", "1.0", "aur") for index in range(3)],
+        )
+        arch = SearchProvider("arch", [Package("foo", "Foo", "2.0", "arch")])
+        backend = CoreBackend(
+            ProviderRegistry([aur, arch]),
+            config=BackendConfig(search_result_limit=2),
+        )
+
+        result = await backend.search_packages("foo")
+
+        self.assertEqual(result.data, aur.results[:2])
+        self.assertEqual(aur.search_calls, ["foo"])
+        self.assertEqual(arch.search_calls, [])
+
+    async def test_search_never_exceeds_backend_default_limit(self) -> None:
+        aur = SearchProvider(
+            "aur",
+            [
+                Package(f"foo-{index}", f"Foo {index}", "1.0", "aur")
+                for index in range(101)
+            ],
+        )
+        backend = CoreBackend(
+            ProviderRegistry([aur]),
+            config=BackendConfig(search_result_limit=101),
+        )
+
+        result = await backend.search_packages("foo")
+
+        self.assertEqual(len(result.data), 100)
 
     async def test_search_with_source_calls_only_that_provider(self) -> None:
         aur = SearchProvider(

@@ -45,6 +45,9 @@ class PackageService:
     async def reload_providers(self) -> BackendResult[tuple[str, ...]]:
         return await self.backend.reload()
 
+    async def list_sources(self) -> BackendResult[tuple[str, ...]]:
+        return await self.backend.list_sources()
+
     async def list_plugins(self) -> BackendResult[list[BackendStatus]]:
         return await self.backend.plugins()
 

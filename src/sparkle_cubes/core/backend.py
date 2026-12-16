@@ -12,6 +12,7 @@ from sparkle_cubes.core.provider import PackageProvider
 from sparkle_cubes.core.registry import ProviderRegistry
 
 SOURCE_WARNING_TEMPLATE = "该软件包来自{backend}，请注意风险。"
+DEFAULT_SEARCH_RESULT_LIMIT = 100
 
 
 def _normalize(value: str) -> str:
@@ -131,6 +132,24 @@ class CoreBackend:
             error=errors[0].message if errors else None,
         )
 
+    async def list_sources(self) -> BackendResult[tuple[str, ...]]:
+        errors: list[CoreWarning] = []
+        available = await self.registry.available(_error_sink=errors)
+        labels: list[str] = []
+        for provider in self._ordered_providers(available):
+            source = getattr(provider, "source", None)
+            label = (
+                source
+                if isinstance(source, str) and source.strip()
+                else type(provider).__name__
+            )
+            if label not in labels:
+                labels.append(label)
+        return BackendResult(
+            data=tuple(labels),
+            error=errors[0].message if errors else None,
+        )
+
     async def list_installed(self) -> BackendResult[list[Package]]:
         errors: list[CoreWarning] = []
         providers = await self.registry.available(_error_sink=errors)
@@ -178,10 +197,10 @@ class CoreBackend:
     async def search_packages(
         self, query: str, source: str | None = None
     ) -> BackendResult[list[Package]]:
-        """Search providers in configured order.
+        """Search providers in configured order for the GUI.
 
-        With a source, return that provider's search results. Without one,
-        return the first result from each provider that has a match.
+        Return all matches up to the lower of the backend and config limits.
+        With a source, only search that provider.
         """
 
         errors: list[CoreWarning] = []
@@ -204,6 +223,9 @@ class CoreBackend:
             return BackendResult(data=[], error=errors[0].message)
 
         results: list[Package] = []
+        result_limit = min(
+            DEFAULT_SEARCH_RESULT_LIMIT, self.config.search_result_limit
+        )
         for provider in providers:
             try:
                 matches = await self.registry.call(
@@ -220,10 +242,9 @@ class CoreBackend:
             packages = self._annotate(
                 provider, [item for item in matches if isinstance(item, Package)]
             )
-            if source is not None:
-                results.extend(packages)
-            elif packages:
-                results.append(packages[0])
+            results.extend(packages[: result_limit - len(results)])
+            if len(results) >= result_limit:
+                break
 
         return BackendResult(
             data=results,

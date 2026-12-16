@@ -14,6 +14,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
 CONFIG_ENV_VAR = "SPARKLE_CUBES_CONFIG"
 CONFIG_FILENAME = "config.toml"
 CONFIG_DIRNAME = "sparkle-cubes"
+DEFAULT_SEARCH_RESULT_LIMIT = 100
 
 
 class ConfigError(ValueError):
@@ -47,6 +48,11 @@ class BackendConfig:
     backend_catalog: str | None = None
     system_plugin_dir: str | None = None
     user_plugin_dir: str | None = None
+    search_result_limit: int = DEFAULT_SEARCH_RESULT_LIMIT
+
+    def __post_init__(self) -> None:
+        if type(self.search_result_limit) is not int or self.search_result_limit < 1:
+            raise ConfigError("search_result_limit must be a positive integer")
 
     @classmethod
     def load(cls, path: str | os.PathLike[str] | None = None) -> "BackendConfig":
@@ -91,10 +97,19 @@ class BackendConfig:
                     f"Config {config_path} must define '{field}' as a non-empty path"
                 )
             values[field] = value.strip() if isinstance(value, str) else None
+        search_result_limit = data.get(
+            "search_result_limit", DEFAULT_SEARCH_RESULT_LIMIT
+        )
+        if type(search_result_limit) is not int or search_result_limit < 1:
+            raise ConfigError(
+                f"Config {config_path} must define 'search_result_limit' "
+                "as a positive integer"
+            )
         return cls(
             tuple(ordered),
             backend_store=values["backend_store"],
             backend_catalog=values["backend_catalog"],
             system_plugin_dir=values["system_plugin_dir"],
             user_plugin_dir=values["user_plugin_dir"],
+            search_result_limit=search_result_limit,
         )
